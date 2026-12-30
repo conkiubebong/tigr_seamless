@@ -1,0 +1,17 @@
+"""daomai run --release --path . tests/bench.tg"""
+
+import time
+from seamless import SeamlessCloner
+
+for size in [256, 400, 512]:
+    picture: list[u8] = bytearray(640 * 640 * 3)
+    patch: list[u8] = bytearray(size * size * 3)
+    for i in range(len(patch)):
+        patch[i] = u8(i % 253)
+    start: float = time.time()
+    cloner: SeamlessCloner = SeamlessCloner(size, size)
+    made: float = time.time()
+    for i in range(5):
+        cloner.clone(patch, picture, 640, 640, 320, 320)
+    print(str(size) + " px: set-up " + str((made - start) * 1000.0) + " ms, clone " + str((time.time() - made) * 200.0) + " ms")
+    cloner.close()

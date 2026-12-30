@@ -1,0 +1,112 @@
+"""daomai run --path . tests/test_seamless.tg -- prints PASS or raises."""
+
+from seamless import SeamlessCloner
+
+
+def check(ok: bool, what: str) -> None:
+    if not ok:
+        raise ValueError("FAIL " + what)
+
+
+def noise(w: int, h: int, seed: int) -> list[u8]:
+    out: list[u8] = bytearray(w * h * 3)
+    state: int = seed
+    for i in range(len(out)):
+        state = state * 48271 % 2147483647
+        out[i] = u8(40 + state % 160)
+    return out
+
+
+def cut(picture: list[u8], pw: int, x0: int, y0: int, w: int, h: int, add: int) -> list[u8]:
+    out: list[u8] = bytearray(w * h * 3)
+    for y in range(h):
+        for x in range(w):
+            for c in range(3):
+                out[(y * w + x) * 3 + c] = u8(int(picture[((y0 + y) * pw + x0 + x) * 3 + c]) + add)
+    return out
+
+
+def same(a: list[u8], b: list[u8], limit: int, what: str) -> None:
+    check(len(a) == len(b), what)
+    for i in range(len(a)):
+        d: int = int(a[i]) - int(b[i])
+        if d > limit or d < -limit:
+            raise ValueError("FAIL " + what + " at " + str(i) + ": " + str(int(a[i])) + " != " + str(int(b[i])))
+
+
+def test_own_pixels(w: int, h: int, add: int) -> None:
+    """A patch cut from the picture, brighter or not, gives the picture back: a constant is harmonic."""
+    picture: list[u8] = noise(60, 50, 7)
+    work: list[u8] = cut(picture, 60, 0, 0, 60, 50, 0)
+    # the patch of size w x h sits at (x0 - 1, y0 - 1), x0 = centre - (w - 2) // 2
+    patch: list[u8] = cut(picture, 60, 30 - (w - 2) // 2 - 1, 25 - (h - 2) // 2 - 1, w, h, add)
+    cloner: SeamlessCloner = SeamlessCloner(w, h)
+    cloner.clone(patch, work, 60, 50, 30, 25)
+    cloner.close()
+    cloner.close()
+    same(work, picture, 0, "own pixels " + str(w) + "x" + str(h))
+
+
+def test_against_relaxation() -> None:
+    """An unrelated patch: compare with Gauss-Seidel iterations of the same equation."""
+    pw: int = 40
+    picture: list[u8] = noise(pw, pw, 11)
+    patch: list[u8] = noise(20, 16, 99)
+    work: list[u8] = cut(picture, pw, 0, 0, pw, pw, 0)
+    cloner: SeamlessCloner = SeamlessCloner(20, 16)
+    cloner.clone(patch, work, pw, pw, 20, 20)
+    cloner.close()
+    w: int = 18
+    h: int = 14
+    x0: int = 20 - w // 2
+    y0: int = 20 - h // 2
+    for c in range(3):
+        f: list[float] = []
+        f.resize(w * h)
+        for y in range(h):
+            for x in range(w):
+                f[y * w + x] = float(int(picture[((y0 + y) * pw + x0 + x) * 3 + c]))
+        for n in range(1500):
+            for y in range(1, h - 1):
+                for x in range(1, w - 1):
+                    at: int = ((y + 1) * 20 + x + 1) * 3 + c
+                    lap: int = 4 * int(patch[at]) - int(patch[at - 3]) - int(patch[at + 3]) - int(patch[at - 60]) - int(patch[at + 60])
+                    f[y * w + x] = (f[y * w + x - 1] + f[y * w + x + 1] + f[y * w + x - w] + f[y * w + x + w] + float(lap)) / 4.0
+        for y in range(h):
+            for x in range(w):
+                want: int = min(max(int(f[y * w + x] + 0.5), 0), 255)
+                got: int = int(work[((y0 + y) * pw + x0 + x) * 3 + c])
+                check(got - want <= 1 and want - got <= 1, "relaxation " + str(got) + " " + str(want))
+    for y in range(pw):
+        for x in range(pw):
+            if x <= x0 or x >= x0 + w - 1 or y <= y0 or y >= y0 + h - 1:
+                check(int(work[(y * pw + x) * 3]) == int(picture[(y * pw + x) * 3]), "outside is untouched")
+
+
+def test_errors() -> None:
+    caught: int = 0
+    try:
+        SeamlessCloner(5, 20)
+    except ValueError:
+        caught += 1
+    cloner: SeamlessCloner = SeamlessCloner(20, 20)
+    try:
+        cloner.clone(bytearray(20 * 20 * 3), bytearray(30 * 30 * 3), 30, 30, 2, 15)
+    except ValueError:
+        caught += 1
+    cloner.close()
+    try:
+        cloner.clone(bytearray(20 * 20 * 3), bytearray(30 * 30 * 3), 30, 30, 15, 15)
+    except ValueError:
+        caught += 1
+    check(caught == 3, "errors")
+
+
+test_own_pixels(20, 16, 0)
+test_own_pixels(21, 17, 30)
+test_own_pixels(6, 6, 30)
+test_against_relaxation()
+test_errors()
+for i in range(200):
+    test_own_pixels(24, 24, 5)
+print("PASS seamless")

@@ -1,0 +1,150 @@
+"""Seamless (Poisson) cloning of a rectangle, as cv2.seamlessClone with NORMAL_CLONE and a mask that
+covers the whole patch, without dependencies.
+
+    from seamless import SeamlessCloner
+
+    cloner = SeamlessCloner(patch_width, patch_height)
+    try:
+        cloner.clone(patch, picture, picture_width, picture_height, centre_x, centre_y)
+    finally:
+        cloner.close()
+
+With such a mask OpenCV drops the outer ring of the patch and solves the Poisson equation inside the
+remaining rectangle: the result keeps the patch's Laplacian and the picture's pixels on the border.
+That equals the patch plus the harmonic function that is picture - patch on the border, which a sine
+transform solves exactly (no iterations). The transforms run in mem.dot_f32_span (SIMD).
+
+Pictures are interleaved bytearrays with `channels` values per pixel, rows from the top."""
+
+import math
+import mem
+
+VERSION: str = "0.1.0"
+
+
+class SeamlessCloner:
+    """The solver for one patch size: make it once and use it for every frame. Call close() when done.
+    Not for use from several threads."""
+
+    width: int              # of the patch
+    height: int
+    nx: int                 # unknowns: the patch without its ring and the border
+    ny: int
+    basis: int              # float32, nx * nx sines (symmetric)
+    pivots: int             # float64, ny * nx: 1 / pivot of the tridiagonal systems
+    _rhs: int               # float32 scratch, ny * nx
+    _modes: int             # float32 scratch, ny * nx
+
+    def __init__(self, width: int, height: int) -> None:
+        """For patches of `width` x `height`, at least 6 x 6. Raises ValueError."""
+        if width < 6 or height < 6:
+            raise ValueError("seamless: the patch must be at least 6 x 6")
+        self.width = width
+        self.height = height
+        nx: int = width - 4
+        ny: int = height - 4
+        self.nx = nx
+        self.ny = ny
+        self.basis = mem.alloc(nx * nx * 4)
+        self.pivots = mem.alloc(nx * ny * 8)
+        self._rhs = mem.alloc(nx * ny * 4)
+        self._modes = mem.alloc(nx * ny * 4)
+        for k in range(nx):
+            angle: float = math.pi * float(k + 1) / float(nx + 1)
+            for x in range(nx):
+                mem.write_f32(self.basis + (k * nx + x) * 4, math.sin(angle * float(x + 1)))
+            # elimination of the system (-1, lambda, -1), the same for every frame
+            diagonal: float = 4.0 - 2.0 * math.cos(angle)
+            inverse: float = 1.0 / diagonal
+            mem.write_f64(self.pivots + k * 8, inverse)
+            for y in range(1, ny):
+                inverse = 1.0 / (diagonal - inverse)
+                mem.write_f64(self.pivots + (y * nx + k) * 8, inverse)
+
+    def _solve(self) -> None:
+        """_rhs (right-hand side, ny x nx) -> _rhs (solution)."""
+        nx: int = self.nx
+        ny: int = self.ny
+        row: int = nx * 4
+        for y in range(ny):
+            source: int = self._rhs + y * row
+            target: int = self._modes + y * row
+            if y > 0 and y < ny - 1:
+                # only the two ends of an inner row are non-zero
+                first: float = mem.read_f32(source)
+                last: float = mem.read_f32(source + (nx - 1) * 4)
+                for k in range(nx):
+                    base: int = self.basis + k * row
+                    mem.write_f32(target + k * 4, first * mem.read_f32(base) + last * mem.read_f32(base + (nx - 1) * 4))
+            else:
+                for k in range(nx):
+                    mem.write_f32(target + k * 4, mem.dot_f32_span(self.basis + k * row, source, nx))
+        for k in range(nx):
+            value: float = mem.read_f32(self._modes + k * 4) * mem.read_f64(self.pivots + k * 8)
+            mem.write_f32(self._modes + k * 4, value)
+            for y in range(1, ny):
+                value = (mem.read_f32(self._modes + (y * nx + k) * 4) + value) * mem.read_f64(self.pivots + (y * nx + k) * 8)
+                mem.write_f32(self._modes + (y * nx + k) * 4, value)
+            for i in range(1, ny):
+                y: int = ny - 1 - i
+                value = mem.read_f32(self._modes + (y * nx + k) * 4) + value * mem.read_f64(self.pivots + (y * nx + k) * 8)
+                mem.write_f32(self._modes + (y * nx + k) * 4, value)
+        for y in range(ny):
+            source: int = self._modes + y * row
+            target: int = self._rhs + y * row
+            for x in range(nx):
+                mem.write_f32(target + x * 4, mem.dot_f32_span(self.basis + x * row, source, nx) * (2.0 / float(nx + 1)))
+
+    def clone(self, patch: list[u8], picture: list[u8], picture_width: int, picture_height: int,
+              center_x: int, center_y: int, channels: int = 3) -> None:
+        """Clones `patch` into `picture` (in place), centred on (center_x, center_y). The outermost ring
+        of the patch is not used, and the next ring keeps the picture's pixels, as in OpenCV.
+        Raises ValueError."""
+        if self.basis == 0:
+            raise ValueError("seamless: the cloner is closed")
+        if channels < 1 or len(patch) != self.width * self.height * channels:
+            raise ValueError("seamless: the patch does not match the cloner")
+        if len(picture) != picture_width * picture_height * channels:
+            raise ValueError("seamless: the pixels do not match the picture size")
+        w: int = self.width - 2
+        h: int = self.height - 2
+        x0: int = center_x - w // 2
+        y0: int = center_y - h // 2
+        if x0 < 0 or y0 < 0 or x0 + w > picture_width or y0 + h > picture_height:
+            raise ValueError("seamless: the patch does not fit into the picture")
+        nx: int = self.nx
+        ny: int = self.ny
+        row: int = nx * 4
+        for c in range(channels):
+            mem.fill(self._rhs, 0, nx * ny * 4)
+            # picture - patch on the border of the rectangle, added to the unknown next to it
+            for x in range(nx):
+                top: int = int(picture[(y0 * picture_width + x0 + x + 1) * channels + c]) - int(patch[(self.width + x + 2) * channels + c])
+                bottom: int = int(picture[((y0 + h - 1) * picture_width + x0 + x + 1) * channels + c]) - int(patch[(h * self.width + x + 2) * channels + c])
+                self._add(x * 4, top)
+                self._add((ny - 1) * row + x * 4, bottom)
+            for y in range(ny):
+                left: int = int(picture[((y0 + y + 1) * picture_width + x0) * channels + c]) - int(patch[((y + 2) * self.width + 1) * channels + c])
+                right: int = int(picture[((y0 + y + 1) * picture_width + x0 + w - 1) * channels + c]) - int(patch[((y + 2) * self.width + w) * channels + c])
+                self._add(y * row, left)
+                self._add(y * row + (nx - 1) * 4, right)
+            self._solve()
+            for y in range(ny):
+                for x in range(nx):
+                    value: float = mem.read_f32(self._rhs + y * row + x * 4) + float(int(patch[((y + 2) * self.width + x + 2) * channels + c]))
+                    v: int = int(value + 0.5)
+                    picture[((y0 + y + 1) * picture_width + x0 + x + 1) * channels + c] = u8(0 if v < 0 else (255 if v > 255 else v))
+
+    def _add(self, offset: int, value: int) -> None:
+        mem.write_f32(self._rhs + offset, mem.read_f32(self._rhs + offset) + float(value))
+
+    def close(self) -> None:
+        """Frees the memory. Safe to call twice."""
+        mem.free(self.basis)
+        mem.free(self.pivots)
+        mem.free(self._rhs)
+        mem.free(self._modes)
+        self.basis = 0
+        self.pivots = 0
+        self._rhs = 0
+        self._modes = 0

@@ -1,0 +1,12 @@
+{
+  "name": "tigr_seamless",
+  "description": "Seamless (Poisson) image cloning in pure Tigr, as cv2.seamlessClone NORMAL_CLONE with a full mask.",
+  "summary": "Paste a picture patch into another without a visible seam.",
+  "domain": "media",
+  "use_when": "Blend a processed region (a face, a logo) back into its picture.",
+  "keywords": ["poisson", "seamless clone", "blend", "composite", "image editing"],
+  "latest": "",
+  "versions": {},
+  "imports": ["seamless"],
+  "verified_targets": ["windows-x64"]
+}

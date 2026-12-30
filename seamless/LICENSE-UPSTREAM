@@ -1,0 +1,6 @@
+No upstream code is included: the solver (harmonic correction by a sine transform and tridiagonal
+elimination) was written for this module. It follows the behaviour of OpenCV's seamlessClone
+(Apache-2.0, https://github.com/opencv/opencv, modules/photo). The method is Perez, Gangnet and Blake,
+"Poisson Image Editing", SIGGRAPH 2003.
+
+This module is licensed under MIT (LICENSE-MIT) or Apache-2.0 (LICENSE-APACHE), at your option.
