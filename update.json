@@ -5,8 +5,15 @@
   "domain": "media",
   "use_when": "Blend a processed region (a face, a logo) back into its picture.",
   "keywords": ["poisson", "seamless clone", "blend", "composite", "image editing"],
-  "latest": "",
-  "versions": {},
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr_seamless/releases/download/v0.1.0/tigr_seamless-v0.1.0.zip",
+      "sha256": "c1714e76dbbdb2e0dad77b3a9d0c30384e28409ae81f054145e17f65b3fa0e40",
+      "date": "2026-12-30",
+      "dependencies": {}
+    }
+  },
   "imports": ["seamless"],
   "verified_targets": ["windows-x64"]
 }
